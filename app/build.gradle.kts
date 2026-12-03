@@ -6,13 +6,17 @@ plugins {
 
 android {
     namespace = "com.medreminder.app"
+
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.medreminder.app"
+        // Separate installation so your existing app stays untouched.
+        applicationId = "com.medreminder.app3"
+
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
+
+        versionCode = 1
         versionName = "3.0"
     }
 

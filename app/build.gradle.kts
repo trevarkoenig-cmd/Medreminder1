@@ -10,13 +10,12 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Separate installation so your existing app stays untouched.
-        applicationId = "com.medreminder.app3"
+        applicationId = "com.medreminder.app"
 
         minSdk = 23
         targetSdk = 35
 
-        versionCode = 1
+        versionCode = 3
         versionName = "3.0"
     }
 
@@ -27,5 +26,15 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = true
+        }
+
+        getByName("release") {
+            isMinifyEnabled = false
+        }
     }
 }

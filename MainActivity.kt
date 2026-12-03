@@ -1,3 +1,4 @@
+
 package com.medreminder.app
 
 import android.Manifest
@@ -8,219 +9,574 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Toast
+import android.view.View
+import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
-data class Medication(val id: Int, val name: String, val hour: Int, val minute: Int)
+data class Medication(
+    val id: Int,
+    val name: String,
+    val hour: Int,
+    val minute: Int
+)
+
+data class DoseRecord(
+    val id: Long,
+    val medication: String,
+    val timestamp: Long
+)
 
 class MainActivity : Activity() {
-    private lateinit var list: LinearLayout
-    private lateinit var nameInput: EditText
-    private var selectedHour = 9
-    private var selectedMinute = 0
+
+    private val prefsName = "medreminder"
+    private val medicationKey = "items"
+    private val doseKey = "dose_history"
+
+    private lateinit var root: LinearLayout
+    private lateinit var content: LinearLayout
+    private lateinit var countText: TextView
+    private lateinit var historyLayout: LinearLayout
+
+    private val background = Color.rgb(248, 246, 255)
+    private val purple = Color.rgb(133, 105, 210)
+    private val dark = Color.rgb(48, 43, 65)
+    private val muted = Color.rgb(130, 123, 145)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         createNotificationChannel()
-        askNotificationPermission()
+        requestNotificationPermission()
         buildScreen()
-        renderMedications()
+        refreshScreen()
     }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     private fun buildScreen() {
-        val page = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 36, 32, 24)
-            setBackgroundColor(0xFFF5F7FB.toInt())
+            setBackgroundColor(background)
         }
-        val title = TextView(this).apply {
-            text = "MedReminder"
-            textSize = 28f
-            setTextColor(0xFF172554.toInt())
-            gravity = Gravity.CENTER_VERTICAL
+
+        val scroll = ScrollView(this)
+
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(30))
         }
-        val subtitle = TextView(this).apply {
-            text = "Simple, private medication reminders"
+
+        scroll.addView(content)
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        setContentView(root)
+    }
+
+    private fun addText(
+        parent: LinearLayout,
+        text: String,
+        size: Float,
+        color: Int,
+        bold: Boolean = false
+    ): TextView {
+        val view = TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(null, Typeface.BOLD)
+        }
+
+        parent.addView(
+            view,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        return view
+    }
+
+    private fun addButton(
+        parent: LinearLayout,
+        text: String,
+        color: Int = purple,
+        action: () -> Unit
+    ) {
+        val button = Button(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            setBackgroundColor(color)
+            isAllCaps = false
             textSize = 14f
-            setTextColor(0xFF64748B.toInt())
+            setOnClickListener { action() }
         }
-        nameInput = EditText(this).apply {
+
+        parent.addView(
+            button,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(5)
+                bottomMargin = dp(5)
+            }
+        )
+    }
+
+    private fun card(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(2).toFloat()
+        }
+    }
+
+    private fun buildScreenContent() {
+        content.removeAllViews()
+
+        addText(content, "MedReminder", 30f, dark, true)
+        addText(content, "Your medication, your schedule.", 15f, muted)
+
+        val countCard = card()
+        countCard.setBackgroundColor(Color.rgb(238, 231, 255))
+
+        countText = addText(
+            countCard,
+            "0 doses logged today",
+            23f,
+            purple,
+            true
+        )
+
+        addText(
+            countCard,
+            "Every dose counts. Log as often as needed.",
+            13f,
+            dark
+        )
+
+        content.addView(
+            countCard,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(15)
+                bottomMargin = dp(20)
+            }
+        )
+
+        addText(content, "My Medications", 21f, dark, true)
+
+        val medications = loadMedications()
+
+        if (medications.isEmpty()) {
+            addText(
+                content,
+                "No medications added yet.",
+                14f,
+                muted
+            )
+        }
+
+        medications.forEach { med ->
+            val medCard = card()
+
+            addText(medCard, med.name, 19f, dark, true)
+
+            val time = String.format(
+                Locale.getDefault(),
+                "%02d:%02d",
+                med.hour,
+                med.minute
+            )
+
+            addText(
+                medCard,
+                "Reminder: $time",
+                14f,
+                muted
+            )
+
+            addButton(medCard, "＋ Log Dose") {
+                logDose(med)
+            }
+
+            addButton(
+                medCard,
+                "Remove Medication",
+                Color.rgb(205, 105, 120)
+            ) {
+                removeMedication(med)
+            }
+
+            content.addView(
+                medCard,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(8)
+                }
+            )
+        }
+
+        addText(content, "Add Medication", 21f, dark, true)
+
+        val nameInput = EditText(this).apply {
             hint = "Medication name"
             textSize = 16f
-            singleLine = true
-            setPadding(18, 12, 18, 12)
-            setBackgroundColor(0xFFFFFFFF.toInt())
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.WHITE)
         }
-        val timeButton = Button(this).apply {
-            text = "Reminder time: 9:00 AM"
-            setOnClickListener {
-                TimePickerDialog(this@MainActivity, { _, h, m ->
-                    selectedHour = h
-                    selectedMinute = m
-                    text = "Reminder time: " + String.format("%02d:%02d", h, m)
-                }, selectedHour, selectedMinute, false).show()
+
+        content.addView(
+            nameInput,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        addButton(content, "＋ Add Medication & Set Reminder") {
+            val name = nameInput.text.toString().trim()
+
+            if (name.isEmpty()) {
+                Toast.makeText(
+                    this,
+                    "Enter a medication name.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                TimePickerDialog(
+                    this,
+                    { _, hour, minute ->
+                        val meds = loadMedications()
+                        val nextId = (meds.maxOfOrNull { it.id } ?: 0) + 1
+
+                        val med = Medication(
+                            nextId,
+                            name,
+                            hour,
+                            minute
+                        )
+
+                        val updated = meds.toMutableList()
+                        updated.add(med)
+                        saveMedications(updated)
+                        scheduleReminder(med)
+                        refreshScreen()
+
+                        Toast.makeText(
+                            this,
+                            "Medication added!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    9,
+                    0,
+                    false
+                ).show()
             }
         }
-        val addButton = Button(this).apply {
-            text = "Add medication"
-            setOnClickListener { addMedication() }
+
+        addText(
+            content,
+            "Dose History",
+            21f,
+            dark,
+            true
+        )
+
+        historyLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        val section = TextView(this).apply {
-            text = "Your medications"
-            textSize = 20f
-            setTextColor(0xFF172554.toInt())
-            setPadding(0, 24, 0, 8)
+
+        content.addView(historyLayout)
+
+        addButton(
+            content,
+            "Undo Last Dose",
+            Color.rgb(190, 135, 150)
+        ) {
+            undoLastDose()
         }
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(title)
-        page.addView(subtitle)
-        page.addView(nameInput, matchWrap())
-        page.addView(timeButton, matchWrap())
-        page.addView(addButton, matchWrap())
-        page.addView(section)
-        page.addView(list, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-        val scroll = android.widget.ScrollView(this).apply { addView(page) }
-        setContentView(scroll)
     }
 
-    private fun matchWrap() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = 12 }
-
-    private fun addMedication() {
-        val name = nameInput.text.toString().trim()
-        if (name.isEmpty()) {
-            nameInput.error = "Enter a medication name"
-            return
-        }
-        val items = loadMedications().toMutableList()
-        val id = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-        val medication = Medication(id, name, selectedHour, selectedMinute)
-        items.add(medication)
-        saveMedications(items)
-        scheduleReminder(medication)
-        nameInput.text.clear()
-        renderMedications()
-        Toast.makeText(this, "Reminder saved", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun renderMedications() {
-        list.removeAllViews()
-        val items = loadMedications()
-        if (items.isEmpty()) {
-            list.addView(TextView(this).apply {
-                text = "No medications added yet."
-                textSize = 15f
-                setTextColor(0xFF64748B.toInt())
-                setPadding(0, 12, 0, 12)
-            })
-            return
-        }
-        items.forEach { med ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(16, 12, 8, 12)
-                setBackgroundColor(0xFFFFFFFF.toInt())
-            }
-            val info = TextView(this).apply {
-                text = "${med.name}\nDaily at ${String.format("%02d:%02d", med.hour, med.minute)}"
-                textSize = 16f
-                setTextColor(0xFF1E293B.toInt())
-            }
-            row.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val delete = Button(this).apply {
-                text = "Remove"
-                setOnClickListener {
-                    cancelReminder(med)
-                    saveMedications(loadMedications().filterNot { it.id == med.id })
-                    renderMedications()
-                }
-            }
-            row.addView(delete)
-            val params = matchWrap().apply { bottomMargin = 8 }
-            list.addView(row, params)
-        }
+    private fun refreshScreen() {
+        buildScreenContent()
+        updateDoseHistory()
     }
 
     private fun loadMedications(): List<Medication> {
-        val raw = getSharedPreferences("meds", Context.MODE_PRIVATE).getString("items", "[]")
-        val array = JSONArray(raw)
-        return (0 until array.length()).map { i ->
-            val o = array.getJSONObject(i)
-            Medication(o.getInt("id"), o.getString("name"), o.getInt("hour"), o.getInt("minute"))
+        val json = prefs().getString(medicationKey, "[]") ?: "[]"
+        val array = JSONArray(json)
+        val result = mutableListOf<Medication>()
+
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+
+            result.add(
+                Medication(
+                    item.getInt("id"),
+                    item.getString("name"),
+                    item.getInt("hour"),
+                    item.getInt("minute")
+                )
+            )
         }
+
+        return result
     }
 
-    private fun saveMedications(items: List<Medication>) {
+    private fun saveMedications(meds: List<Medication>) {
         val array = JSONArray()
-        items.forEach { m ->
-            array.put(JSONObject().put("id", m.id).put("name", m.name)
-                .put("hour", m.hour).put("minute", m.minute))
+
+        meds.forEach { med ->
+            array.put(
+                JSONObject().apply {
+                    put("id", med.id)
+                    put("name", med.name)
+                    put("hour", med.hour)
+                    put("minute", med.minute)
+                }
+            )
         }
-        getSharedPreferences("meds", Context.MODE_PRIVATE).edit()
-            .putString("items", array.toString()).apply()
+
+        prefs().edit()
+            .putString(medicationKey, array.toString())
+            .apply()
+    }
+
+    private fun loadDoses(): MutableList<DoseRecord> {
+        val json = prefs().getString(doseKey, "[]") ?: "[]"
+        val array = JSONArray(json)
+        val result = mutableListOf<DoseRecord>()
+
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+
+            result.add(
+                DoseRecord(
+                    item.getLong("id"),
+                    item.getString("medication"),
+                    item.getLong("timestamp")
+                )
+            )
+        }
+
+        return result
+    }
+
+    private fun saveDoses(records: List<DoseRecord>) {
+        val array = JSONArray()
+
+        records.forEach { record ->
+            array.put(
+                JSONObject().apply {
+                    put("id", record.id)
+                    put("medication", record.medication)
+                    put("timestamp", record.timestamp)
+                }
+            )
+        }
+
+        prefs().edit()
+            .putString(doseKey, array.toString())
+            .apply()
+    }
+
+    private fun logDose(med: Medication) {
+        val records = loadDoses()
+
+        records.add(
+            DoseRecord(
+                System.currentTimeMillis(),
+                med.name,
+                System.currentTimeMillis()
+            )
+        )
+
+        saveDoses(records)
+        refreshScreen()
+
+        Toast.makeText(
+            this,
+            "${med.name} dose logged!",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun undoLastDose() {
+        val records = loadDoses()
+
+        if (records.isEmpty()) {
+            Toast.makeText(
+                this,
+                "No doses to undo.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        records.removeAt(records.lastIndex)
+        saveDoses(records)
+        refreshScreen()
+
+        Toast.makeText(
+            this,
+            "Last dose removed.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun updateDoseHistory() {
+        val records = loadDoses()
+        val today = SimpleDateFormat(
+            "yyyyMMdd",
+            Locale.getDefault()
+        ).format(Date())
+
+        val todayCount = records.count {
+            SimpleDateFormat(
+                "yyyyMMdd",
+                Locale.getDefault()
+            ).format(Date(it.timestamp)) == today
+        }
+
+        countText.text = "$todayCount doses logged today"
+
+        historyLayout.removeAllViews()
+
+        if (records.isEmpty()) {
+            addText(
+                historyLayout,
+                "No doses logged yet.",
+                14f,
+                muted
+            )
+            return
+        }
+
+        val formatter = SimpleDateFormat(
+            "MMM d, yyyy • h:mm a",
+            Locale.getDefault()
+        )
+
+        records.sortedByDescending { it.timestamp }
+            .take(50)
+            .forEach { record ->
+
+                val entry = TextView(this).apply {
+                    text = "✓  ${record.medication}\n    ${formatter.format(Date(record.timestamp))}"
+                    textSize = 14f
+                    setTextColor(dark)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    setBackgroundColor(Color.WHITE)
+                }
+
+                historyLayout.addView(
+                    entry,
+                    LinearLayout.LayoutParams(-1, -2).apply {
+                        bottomMargin = dp(6)
+                    }
+                )
+            }
+    }
+
+    private fun removeMedication(med: Medication) {
+        val intent = Intent(this, ReminderReceiver::class.java)
+            .putExtra("name", med.name)
+
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            med.id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val alarmManager =
+            getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        alarmManager.cancel(pendingIntent)
+
+        saveMedications(
+            loadMedications().filter { it.id != med.id }
+        )
+
+        refreshScreen()
     }
 
     private fun scheduleReminder(med: Medication) {
-        val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
-        val intent = Intent(this, ReminderReceiver::class.java).apply {
-            putExtra("name", med.name)
-            putExtra("id", med.id)
-        }
-        val pending = PendingIntent.getBroadcast(
-            this, med.id, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val alarmManager =
+            getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        val intent = Intent(this, ReminderReceiver::class.java)
+            .putExtra("name", med.name)
+
+        val pendingIntent = PendingIntent.getBroadcast(
+            this,
+            med.id,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
-        val cal = Calendar.getInstance().apply {
+
+        val calendar = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, med.hour)
             set(Calendar.MINUTE, med.minute)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
-        }
-        alarm.setInexactRepeating(
-            AlarmManager.RTC_WAKEUP, cal.timeInMillis,
-            AlarmManager.INTERVAL_DAY, pending
-        )
-    }
 
-    private fun cancelReminder(med: Medication) {
-        val intent = Intent(this, ReminderReceiver::class.java)
-        val pending = PendingIntent.getBroadcast(
-            this, med.id, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            if (timeInMillis <= System.currentTimeMillis()) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+
+        alarmManager.setRepeating(
+            AlarmManager.RTC_WAKEUP,
+            calendar.timeInMillis,
+            AlarmManager.INTERVAL_DAY,
+            pendingIntent
         )
-        (getSystemService(ALARM_SERVICE) as AlarmManager).cancel(pending)
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = android.app.NotificationChannel(
-                "med_reminders", "Medication reminders",
+                "medications",
+                "Medication reminders",
                 android.app.NotificationManager.IMPORTANCE_HIGH
             )
-            getSystemService(android.app.NotificationManager::class.java)
-                .createNotificationChannel(channel)
+
+            val manager =
+                getSystemService(Context.NOTIFICATION_SERVICE)
+                    as android.app.NotificationManager
+
+            manager.createNotificationChannel(channel)
         }
     }
 
-    private fun askNotificationPermission() {
+    private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                100
+            )
         }
     }
+
+    private fun prefs() =
+        getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 }

@@ -1,4 +1,3 @@
-
 package com.medreminder.app
 
 import android.Manifest
@@ -10,7 +9,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,8 +20,7 @@ import java.util.Locale
 data class Medication(
     val id: Int,
     val name: String,
-    val hour: Int,
-    val minute: Int
+    val times: MutableList<Int>
 )
 
 data class DoseLog(
@@ -61,7 +58,8 @@ class MainActivity : Activity() {
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED) {
+            != PackageManager.PERMISSION_GRANTED
+        ) {
             requestPermissions(
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10
             )
@@ -104,10 +102,7 @@ class MainActivity : Activity() {
     }
 
     private fun addSpace(parent: LinearLayout, height: Int) {
-        parent.addView(
-            android.view.View(this),
-            LinearLayout.LayoutParams(1, height)
-        )
+        parent.addView(android.view.View(this), LinearLayout.LayoutParams(1, height))
     }
 
     private fun button(
@@ -143,34 +138,31 @@ class MainActivity : Activity() {
         )
         addSpace(content, 22)
 
-        val today = todayKey()
         val todayLogs = logs.filter {
-            dateKey(it.timestamp) == today
+            dateKey(it.timestamp) == todayKey()
         }
 
         val summary = card(lavender)
         summary.addView(text("💗 TODAY'S DOSES", 13f, purple, true))
         addSpace(summary, 5)
+        summary.addView(text("${todayLogs.size}", 38f, dark, true))
+        summary.addView(text("dose entries recorded today", 14f))
         summary.addView(
-            text("${todayLogs.size}", 38f, dark, true)
+            text(
+                "Your prescribed instructions still determine when and how much to take.",
+                12f
+            )
         )
-        summary.addView(
-            text("dose entries recorded today", 14f, dark)
-        )
-        summary.addView(
-            text("Your prescribed instructions still determine when and how much to take.", 12f, dark)
-        )
+
         content.addView(summary)
         addSpace(content, 22)
 
         content.addView(text("My medications", 21f, dark, true))
         addSpace(content, 10)
 
-        content.addView(
-            button("＋  Add medication", pink) {
-                addMedication()
-            }
-        )
+        content.addView(button("＋  Add medication", pink) {
+            addMedication()
+        })
 
         addSpace(content, 15)
 
@@ -185,17 +177,16 @@ class MainActivity : Activity() {
 
         meds.forEach { med ->
             val medCard = card(Color.WHITE)
+
             medCard.addView(text("💊  ${med.name}", 19f, dark, true))
-            addSpace(medCard, 5)
+            addSpace(medCard, 7)
+
+            val timeText = med.times.sorted().joinToString("  •  ") {
+                formatTime(it)
+            }
 
             medCard.addView(
-                text(
-                    "Daily reminder: %02d:%02d".format(
-                        med.hour, med.minute
-                    ),
-                    13f,
-                    purple
-                )
+                text("Daily reminders: $timeText", 13f, purple)
             )
 
             val medLogs = todayLogs.filter { it.medId == med.id }
@@ -207,37 +198,41 @@ class MainActivity : Activity() {
 
             addSpace(medCard, 10)
 
-            medCard.addView(
-                button("✓  I Took This Dose", mint) {
-                    logDose(med)
-                }
-            )
+            medCard.addView(button("✓  I Took This Dose", mint) {
+                logDose(med)
+            })
+
+            addSpace(medCard, 5)
+
+            medCard.addView(button("＋  Manage reminder times", lavender) {
+                manageTimes(med)
+            })
 
             if (medLogs.isNotEmpty()) {
                 addSpace(medCard, 5)
-                medCard.addView(
-                    button("↶  Undo last dose", pink) {
-                        undoDose(med)
-                    }
-                )
+                medCard.addView(button("↶  Undo last dose", pink) {
+                    undoDose(med)
+                })
             }
 
             addSpace(medCard, 5)
-            medCard.addView(
-                button("Delete medication", Color.rgb(245, 238, 243)) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Delete ${med.name}?")
-                        .setMessage("This removes the medication and its future reminders. Existing dose history will remain.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Delete") { _, _ ->
-                            cancel(med.id)
-                            meds.remove(med)
-                            saveMeds()
-                            render()
-                        }
-                        .show()
-                }
-            )
+
+            medCard.addView(button("Delete medication", Color.rgb(245, 238, 243)) {
+                AlertDialog.Builder(this)
+                    .setTitle("Delete ${med.name}?")
+                    .setMessage(
+                        "This removes the medication and its reminders. " +
+                        "Existing dose history will remain."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete") { _, _ ->
+                        cancelReminders(med)
+                        meds.remove(med)
+                        saveMeds()
+                        render()
+                    }
+                    .show()
+            })
 
             content.addView(medCard)
             addSpace(content, 13)
@@ -253,9 +248,11 @@ class MainActivity : Activity() {
         } else {
             logs.sortedByDescending { it.timestamp }.forEach { entry ->
                 val historyCard = card(Color.WHITE)
+
                 historyCard.addView(
                     text("💗 ${entry.medName}", 15f, dark, true)
                 )
+
                 historyCard.addView(
                     text(
                         SimpleDateFormat(
@@ -266,17 +263,19 @@ class MainActivity : Activity() {
                         purple
                     )
                 )
+
                 content.addView(historyCard)
                 addSpace(content, 7)
             }
         }
 
         addSpace(content, 18)
+
         content.addView(
             text(
-                "MedReminder records what you log. It does not determine whether another dose is safe or due. Follow your prescription.",
-                12f,
-                dark
+                "MedReminder records what you log. It does not determine " +
+                "whether another dose is safe or due. Follow your prescription.",
+                12f
             )
         )
     }
@@ -297,7 +296,7 @@ class MainActivity : Activity() {
             .setTitle("Add medication 💊")
             .setView(layout)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Next") { _, _ ->
+            .setPositiveButton("Choose reminder time") { _, _ ->
                 val name = input.text.toString().trim()
 
                 if (name.isEmpty()) {
@@ -309,20 +308,121 @@ class MainActivity : Activity() {
                     return@setPositiveButton
                 }
 
-                TimePickerDialog(
-                    this,
-                    { _, hour, minute ->
-                        val med = Medication(
-                            nextId++, name, hour, minute
-                        )
-                        meds.add(med)
-                        saveMeds()
-                        schedule(med)
-                        render()
-                    },
-                    9, 0, false
-                ).show()
+                val times = mutableListOf<Int>()
+                chooseAnotherTime(name, times)
             }
+            .show()
+    }
+
+    private fun chooseAnotherTime(
+        name: String,
+        times: MutableList<Int>
+    ) {
+        val now = Calendar.getInstance()
+
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                val value = hour * 60 + minute
+
+                if (value !in times) {
+                    times.add(value)
+                }
+
+                AlertDialog.Builder(this)
+                    .setTitle("Add another reminder?")
+                    .setMessage(
+                        "Selected times: " +
+                        times.sorted().joinToString(", ") { formatTime(it) }
+                    )
+                    .setNegativeButton("Finish") { _, _ ->
+                        finishAddingMedication(name, times)
+                    }
+                    .setPositiveButton("Add another") { _, _ ->
+                        chooseAnotherTime(name, times)
+                    }
+                    .show()
+            },
+            now.get(Calendar.HOUR_OF_DAY),
+            now.get(Calendar.MINUTE),
+            false
+        ).show()
+    }
+
+    private fun finishAddingMedication(
+        name: String,
+        times: MutableList<Int>
+    ) {
+        if (times.isEmpty()) return
+
+        val med = Medication(nextId++, name, times.toMutableList())
+
+        meds.add(med)
+        saveMeds()
+        scheduleReminders(med)
+        render()
+    }
+
+    private fun manageTimes(med: Medication) {
+        val options = arrayOf(
+            "Add another reminder time",
+            "Remove a reminder time"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("${med.name} reminders")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    addReminderTime(med)
+                } else {
+                    removeReminderTime(med)
+                }
+            }
+            .show()
+    }
+
+    private fun addReminderTime(med: Medication) {
+        val now = Calendar.getInstance()
+
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                val value = hour * 60 + minute
+
+                if (value in med.times) {
+                    Toast.makeText(
+                        this,
+                        "That reminder time already exists",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    med.times.add(value)
+                    saveMeds()
+                    scheduleReminders(med)
+                    render()
+                }
+            },
+            now.get(Calendar.HOUR_OF_DAY),
+            now.get(Calendar.MINUTE),
+            false
+        ).show()
+    }
+
+    private fun removeReminderTime(med: Medication) {
+        if (med.times.isEmpty()) return
+
+        val sorted = med.times.sorted()
+        val options = sorted.map { formatTime(it) }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Remove which reminder?")
+            .setItems(options) { _, which ->
+                med.times.remove(sorted[which])
+                saveMeds()
+                scheduleReminders(med)
+                render()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -367,7 +467,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun todayKey(): String = dateKey(System.currentTimeMillis())
+    private fun todayKey(): String =
+        dateKey(System.currentTimeMillis())
 
     private fun dateKey(timestamp: Long): String {
         return SimpleDateFormat(
@@ -376,34 +477,65 @@ class MainActivity : Activity() {
         ).format(Date(timestamp))
     }
 
+    private fun formatTime(minutes: Int): String {
+        val hour = minutes / 60
+        val minute = minutes % 60
+
+        return SimpleDateFormat(
+            "h:mm a",
+            Locale.getDefault()
+        ).format(
+            Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+            }.time
+        )
+    }
+
     private fun loadMeds() {
         val arr = JSONArray(prefs.getString("items", "[]"))
 
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
+
+            val times = mutableListOf<Int>()
+
+            if (o.has("times")) {
+                val savedTimes = o.getJSONArray("times")
+                for (j in 0 until savedTimes.length()) {
+                    times.add(savedTimes.getInt(j))
+                }
+            } else if (o.has("hour") && o.has("minute")) {
+                // Migrate existing single-time reminders.
+                times.add(
+                    o.getInt("hour") * 60 + o.getInt("minute")
+                )
+            }
+
             val med = Medication(
                 o.getInt("id"),
                 o.getString("name"),
-                o.getInt("hour"),
-                o.getInt("minute")
+                times
             )
 
             meds.add(med)
             nextId = maxOf(nextId, med.id + 1)
-            schedule(med)
+            scheduleReminders(med)
         }
     }
 
     private fun saveMeds() {
         val arr = JSONArray()
 
-        meds.forEach {
+        meds.forEach { med ->
+            val times = JSONArray()
+            med.times.sorted().forEach { times.put(it) }
+
             arr.put(
                 JSONObject()
-                    .put("id", it.id)
-                    .put("name", it.name)
-                    .put("hour", it.hour)
-                    .put("minute", it.minute)
+                    .put("id", med.id)
+                    .put("name", med.name)
+                    .put("times", times)
             )
         }
 
@@ -415,6 +547,7 @@ class MainActivity : Activity() {
 
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
+
             val entry = DoseLog(
                 o.getLong("id"),
                 o.getInt("medId"),
@@ -443,48 +576,69 @@ class MainActivity : Activity() {
         prefs.edit().putString("dose_logs", arr.toString()).apply()
     }
 
-    private fun schedule(med: Medication) {
-        val intent = Intent(this, ReminderReceiver::class.java)
-            .putExtra("name", med.name)
-
-        val pi = PendingIntent.getBroadcast(
-            this,
-            med.id,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, med.hour)
-            set(Calendar.MINUTE, med.minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-
-            if (timeInMillis <= System.currentTimeMillis()) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
-
-        (getSystemService(ALARM_SERVICE) as AlarmManager)
-            .setRepeating(
-                AlarmManager.RTC_WAKEUP,
-                cal.timeInMillis,
-                AlarmManager.INTERVAL_DAY,
-                pi
-            )
+    private fun reminderRequestCode(med: Medication, minute: Int): Int {
+        return med.id * 1440 + minute + 10000
     }
 
-    private fun cancel(id: Int) {
+    private fun scheduleReminders(med: Medication) {
+        cancelReminders(med)
+
+        med.times.forEach { minute ->
+            val hour = minute / 60
+            val min = minute % 60
+
+            val intent = Intent(this, ReminderReceiver::class.java)
+                .putExtra("name", med.name)
+
+            val pi = PendingIntent.getBroadcast(
+                this,
+                reminderRequestCode(med, minute),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, min)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+
+                if (timeInMillis <= System.currentTimeMillis()) {
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+
+            (getSystemService(ALARM_SERVICE) as AlarmManager)
+                .setRepeating(
+                    AlarmManager.RTC_WAKEUP,
+                    cal.timeInMillis,
+                    AlarmManager.INTERVAL_DAY,
+                    pi
+                )
+        }
+    }
+
+    private fun cancelReminders(med: Medication) {
+        // Cancel the previous version's single-time reminder.
+        cancelPendingIntent(med.id)
+
+        med.times.forEach { minute ->
+            cancelPendingIntent(reminderRequestCode(med, minute))
+        }
+    }
+
+    private fun cancelPendingIntent(requestCode: Int) {
         val pi = PendingIntent.getBroadcast(
             this,
-            id,
+            requestCode,
             Intent(this, ReminderReceiver::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or
                 PendingIntent.FLAG_IMMUTABLE
         )
 
         (getSystemService(ALARM_SERVICE) as AlarmManager).cancel(pi)
+        pi.cancel()
     }
 
     private fun createChannel() {
